@@ -5,8 +5,10 @@ import { Icon } from 'src/components/Icon/Icon';
 import { c } from 'src/components/helpers';
 
 import type { TeamManager } from '../TeamManager';
-import { TeamDirectory, TeamProject, TeamRole, TeamUser, TeamUserTelegram } from '../types';
+import { TeamBoardSnapshot, TeamDirectory, TeamProject, TeamRole, TeamUser, TeamUserTelegram } from '../types';
 import { hueFor, initials } from './TeamBadges';
+import { laneKey } from '../laneKey';
+import { confirmAction } from './modals';
 import { PersonDevices } from './Devices';
 
 const COLORS = ['#5c7cfa', '#20c997', '#f76707', '#e64980', '#7950f2', '#fab005', '#15aabf', '#82c91e', '#fa5252', '#868e96'];
@@ -17,6 +19,28 @@ type Person = TeamUser & { projectIds: string[]; telegram?: TeamUserTelegram | n
 
 function errorText(e: any) {
   return e?.message || String(e);
+}
+
+/**
+ * Open (not Done/Archive) cards in a project assigned to a person, across the boards
+ * we can read. Null when it can't be counted (offline, older server).
+ */
+async function openCardsFor(team: TeamManager, projectId: string, userId: string): Promise<number | null> {
+  try {
+    const boards = (await team.client.boards()).filter((b) => b.joined !== false);
+    const snaps = await Promise.all(boards.map((b) => team.client.board(b.id).catch((): TeamBoardSnapshot | null => null)));
+    let n = 0;
+    for (const s of snaps) {
+      if (!s) continue;
+      const closed = new Set(s.lanes.filter((l) => ['done', 'archive'].includes(laneKey(l.title))).map((l) => l.id));
+      for (const card of s.cards) {
+        if (card.projectId === projectId && card.assignees?.includes(userId) && !(card.laneId && closed.has(card.laneId))) n++;
+      }
+    }
+    return n;
+  } catch {
+    return null;
+  }
 }
 
 function copy(text: string) {
@@ -179,8 +203,8 @@ function PersonRow({
   run: (fn: () => Promise<TeamDirectory | void>) => void;
   onJoin: (name: string, join: string) => void;
 }) {
-  const [confirm, setConfirm] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
+  const app = team.plugin.app;
   const isMe = person.id === me.id;
   const isOwner = person.role === 'owner';
   const canManage = !isOwner || me.role === 'owner';
@@ -225,9 +249,19 @@ function PersonRow({
           {canManage && !isMe && !isOwner && (
             <a
               className={c('mt-link')}
-              onClick={() =>
-                run(() => team.client.updateUser(person.id, { role: person.role === 'host' ? 'user' : 'host' }))
-              }
+              onClick={async () => {
+                const toHost = person.role !== 'host';
+                const ok = await confirmAction(app, {
+                  title: toHost ? `Make ${person.name} a host?` : `Make ${person.name} a user?`,
+                  body: [
+                    toHost
+                      ? `${person.name} will be able to add people and projects, and manage the projects they are in.`
+                      : `${person.name} will no longer be able to add people or projects.`,
+                  ],
+                  confirmText: toHost ? 'Make host' : 'Make user',
+                });
+                if (ok) run(() => team.client.updateUser(person.id, { role: toHost ? 'host' : 'user' }));
+              }}
             >
               {person.role === 'host' ? 'Make user' : 'Make host'}
             </a>
@@ -236,32 +270,45 @@ function PersonRow({
             <a
               className={c('mt-link')}
               title="Issue a new join string; the old one stops working. Devices signed in with their own key stay signed in."
-              onClick={() =>
+              onClick={async () => {
+                const ok = await confirmAction(app, {
+                  title: `New join link for ${person.name}?`,
+                  body: [
+                    `${person.name}'s current link stops working right away.`,
+                    'Phones and computers already signed in stay signed in.',
+                  ],
+                  confirmText: 'Make new link',
+                  danger: true,
+                });
+                if (!ok) return;
                 run(async () => {
                   const res = await team.client.resetUserToken(person.id);
                   onJoin(person.name, res.join);
-                })
-              }
+                });
+              }}
             >
               New link
             </a>
           )}
-          {canRemove &&
-            (confirm ? (
-              <span className={c('mt-confirm')}>
-                Remove {person.name}?
-                <a className={`${c('mt-link')} mod-warning`} onClick={() => run(() => team.client.removeUser(person.id))}>
-                  Remove
-                </a>
-                <a className={c('mt-link')} onClick={() => setConfirm(false)}>
-                  Cancel
-                </a>
-              </span>
-            ) : (
-              <a className={`${c('mt-link')} is-danger`} onClick={() => setConfirm(true)}>
-                Remove
-              </a>
-            ))}
+          {canRemove && (
+            <a
+              className={`${c('mt-link')} is-danger`}
+              onClick={async () => {
+                const ok = await confirmAction(app, {
+                  title: `Remove ${person.name} from the team?`,
+                  body: [
+                    `${person.name} can't sign in any more, on any device.`,
+                    'Their cards and comments stay on the board.',
+                  ],
+                  confirmText: 'Remove',
+                  danger: true,
+                });
+                if (ok) run(() => team.client.removeUser(person.id));
+              }}
+            >
+              Remove
+            </a>
+          )}
         </div>
       </div>
       {isOwner && me.role !== 'owner' ? (
@@ -271,7 +318,27 @@ function PersonRow({
           projects={projects}
           selected={person.projectIds}
           disabled={!canManage}
-          onToggle={(projectId, on) => run(() => team.client.setProjectMember(projectId, person.id, on))}
+          onToggle={async (projectId, on) => {
+            const project = projects.find((p) => p.id === projectId)?.name ?? 'this project';
+            const body = on
+              ? [`${person.name} will see all ${project} cards, notes and canvases.`]
+              : [`${person.name} will stop seeing ${project} cards, notes and canvases.`];
+            if (!on) {
+              const open = await openCardsFor(team, projectId, person.id);
+              if (open) {
+                body.push(
+                  `They are still assigned to ${open} open card${open === 1 ? '' : 's'} there. Those stay assigned to them.`
+                );
+              }
+            }
+            const ok = await confirmAction(app, {
+              title: on ? `Add ${person.name} to ${project}?` : `Remove ${person.name} from ${project}?`,
+              body,
+              confirmText: on ? 'Add' : 'Remove',
+              danger: !on,
+            });
+            if (ok) run(() => team.client.setProjectMember(projectId, person.id, on));
+          }}
         />
       )}
       {showDevices && <PersonDevices team={team} userId={person.id} name={person.name} />}
@@ -352,8 +419,18 @@ function ProjectRow({
       <a
         className={`${c('mt-link')} ${cards ? 'is-disabled' : 'is-danger'}`}
         title={cards ? 'Move or delete its cards first' : 'Delete project'}
-        onClick={() => {
-          if (!cards) run(() => team.client.deleteProject(project.id));
+        onClick={async () => {
+          if (cards) return;
+          const ok = await confirmAction(team.plugin.app, {
+            title: `Delete ${project.name}?`,
+            body: [
+              `${project.name} disappears for everyone${members.length ? ` (${members.map((m) => m.name).join(', ')})` : ''}.`,
+              "This can't be undone.",
+            ],
+            confirmText: 'Delete project',
+            danger: true,
+          });
+          if (ok) run(() => team.client.deleteProject(project.id));
         }}
       >
         Delete

@@ -8,7 +8,7 @@ import type { TeamManager } from '../TeamManager';
 import { PairingLink, parsePairingLink } from '../TeamClient';
 import { PLATFORM_ICON, PLATFORM_LABEL, deviceIcon, deviceLabel, lastSeenText } from '../devices';
 import { TeamDevice } from '../types';
-import { promptText } from './modals';
+import { confirmAction, promptText } from './modals';
 
 function errorText(e: unknown) {
   return (e as Error)?.message || String(e);
@@ -293,19 +293,16 @@ export function renderDevicesSection(containerEl: HTMLElement, team: TeamManager
       );
       row.addButton((b) => {
         b.setButtonText(d.current ? 'Sign out' : 'Remove').setWarning();
-        let armed = false;
         b.onClick(async () => {
-          if (!armed) {
-            armed = true;
-            b.setButtonText(d.current ? 'Sign out this device?' : `Remove ${d.name}?`);
-            window.setTimeout(() => {
-              if (!disposed && armed) {
-                armed = false;
-                b.setButtonText(d.current ? 'Sign out' : 'Remove');
-              }
-            }, 4000);
-            return;
-          }
+          const ok = await confirmAction(team.plugin.app, {
+            title: d.current ? 'Sign out this device?' : `Sign out ${d.name}?`,
+            body: d.current
+              ? ['Team boards and notes stop syncing here until you sign in again (join link or Add a device).']
+              : [`${d.name} stops syncing until it's added again.`],
+            confirmText: 'Sign out',
+            danger: true,
+          });
+          if (!ok || disposed) return;
           b.setDisabled(true);
           try {
             await team.client.removeDevice(d.id);
@@ -339,7 +336,6 @@ export function renderDevicesSection(containerEl: HTMLElement, team: TeamManager
 export function PersonDevices({ team, userId, name }: { team: TeamManager; userId: string; name: string }) {
   const [devices, setDevices] = useState<TeamDevice[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<string | null>(null);
 
   useEffect(() => {
     team.client
@@ -352,8 +348,14 @@ export function PersonDevices({ team, userId, name }: { team: TeamManager; userI
 
   const remove = async (d: TeamDevice) => {
     try {
+      const ok = await confirmAction(team.plugin.app, {
+        title: `Sign out ${name}'s ${d.name}?`,
+        body: [`That device stops syncing until ${name} adds it again.`],
+        confirmText: 'Sign out',
+        danger: true,
+      });
+      if (!ok) return;
       setDevices(await team.client.removeUserDevice(userId, d.id));
-      setConfirm(null);
       new Notice(`${name}'s ${d.name} is signed out.`);
     } catch (e) {
       setError(errorText(e));
@@ -372,21 +374,9 @@ export function PersonDevices({ team, userId, name }: { team: TeamManager; userI
           <Icon name={deviceIcon(d)} />
           <span className={c('mt-device-name')}>{d.name}</span>
           <span className={c('mt-muted')}>{lastSeenText(d.lastSeen)}</span>
-          {confirm === d.id ? (
-            <span className={c('mt-confirm')}>
-              Sign out?
-              <a className={`${c('mt-link')} mod-warning`} onClick={() => void remove(d)}>
-                Remove
-              </a>
-              <a className={c('mt-link')} onClick={() => setConfirm(null)}>
-                Cancel
-              </a>
-            </span>
-          ) : (
-            <a className={`${c('mt-link')} is-danger`} onClick={() => setConfirm(d.id)}>
-              Remove
-            </a>
-          )}
+          <a className={`${c('mt-link')} is-danger`} onClick={() => void remove(d)}>
+            Remove
+          </a>
         </div>
       ))}
     </div>

@@ -59,6 +59,57 @@ class TextPromptModal extends Modal {
   }
 }
 
+export interface ConfirmOptions {
+  title: string;
+  /** Plain sentences, one paragraph each. */
+  body: string[];
+  confirmText: string;
+  /** Red button for actions that take something away. */
+  danger?: boolean;
+}
+
+/** Yes/no pop-up for admin actions (bottom sheet on phones). */
+class ConfirmModal extends Modal {
+  private done = false;
+
+  constructor(app: App, private opts: ConfirmOptions, private resolve: (ok: boolean) => void) {
+    super(app);
+  }
+
+  onOpen() {
+    const { contentEl, opts } = this;
+    this.modalEl.addClass('kanban-plugin__confirm-modal');
+    this.titleEl.setText(opts.title);
+    for (const line of opts.body) contentEl.createEl('p', { text: line });
+    const actions = contentEl.createDiv({ cls: 'modal-button-container' });
+    const ok = actions.createEl('button', {
+      text: opts.confirmText,
+      cls: opts.danger ? 'mod-warning' : 'mod-cta',
+    });
+    const cancel = actions.createEl('button', { text: 'Cancel', cls: 'mod-cancel' });
+    ok.addEventListener('click', () => this.finish(true));
+    cancel.addEventListener('click', () => this.close());
+    // Enter confirms only on purpose: focus Cancel for risky actions.
+    setTimeout(() => (opts.danger ? cancel : ok).focus(), 0);
+  }
+
+  private finish(ok: boolean) {
+    if (this.done) return;
+    this.done = true;
+    this.resolve(ok);
+    this.close();
+  }
+
+  onClose() {
+    this.contentEl.empty();
+    this.finish(false);
+  }
+}
+
+export function confirmAction(app: App, opts: ConfirmOptions) {
+  return new Promise<boolean>((resolve) => new ConfirmModal(app, opts, resolve).open());
+}
+
 export function promptText(app: App, title: string, placeholder: string, defaultValue = '') {
   return new Promise<string | null>((resolve) => {
     new TextPromptModal(app, title, placeholder, defaultValue, resolve).open();
