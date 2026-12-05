@@ -8539,3 +8539,34 @@ button.kanban-plugin__upload-cancel {
     margin: 0 0 0.6em;
   }
 }
+
+// Canvas text boxes: text centered left-to-right (user's choice). Lists, checklists,
+// code, tables, quotes and callouts stay left-aligned; centered bullets look broken.
+.canvas-node.mk-canvas-text .canvas-node-content .markdown-rendered {
+  text-align: center;
+  ul,
+  ol,
+  pre,
+  table,
+  blockquote,
+  .callout,
+  .contains-task-list {
+    text-align: left;
+  }
+}
+
+// The same while typing in a text box. Canvas editors live in an iframe whose body is
+// `.canvas-node-iframe-body`; note (file) boxes use it too but show an inline title /
+// properties block, which text boxes never have.
+.canvas-node-iframe-body .cm-sizer:not(:has(> .inline-title, > .metadata-container)) {
+  .cm-line {
+    text-align: center;
+  }
+  .cm-line.HyperMD-list-line,
+  .cm-line.HyperMD-codeblock,
+  .cm-line.HyperMD-quote,
+  .cm-line.HyperMD-table-row,
+  .cm-embed-block {
+    text-align: left;
+  }
+}

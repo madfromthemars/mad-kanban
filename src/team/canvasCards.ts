@@ -107,6 +107,8 @@ export class CanvasCards {
       this.addToolbarButton(view);
       for (const node of canvas.nodes.values()) {
         const data = node.getData?.();
+        // Text boxes are centered (styles.less); file/link/group boxes have no class to tell them apart.
+        node.nodeEl?.classList.toggle('mk-canvas-text', data?.type === 'text');
         const m = data?.type === 'text' ? REF_ONLY.exec(data.text || '') : null;
         if (!m) {
           if (this.sigs.has(node)) this.clear(node);
