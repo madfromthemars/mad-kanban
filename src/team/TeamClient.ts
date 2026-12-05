@@ -187,6 +187,13 @@ export class TeamApiError extends Error {
   }
 }
 
+/** Ping the server this often; it answers each ping with a pong. */
+const PING_EVERY_MS = 25000;
+/** No answer within this time after a ping = the socket is dead. */
+const PONG_TIMEOUT_MS = 10000;
+/** Shorter wait after waking / coming back, so updates resume quickly. */
+const WAKE_PONG_TIMEOUT_MS = 5000;
+
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 /**
@@ -203,7 +210,13 @@ export class TeamClient {
   private reconnectTimer: number | null = null;
   private reconnectDelay = 1000;
   private pingTimer: number | null = null;
+  private pongTimer: number | null = null;
+  /** Last time anything arrived on the socket (message, pong, binary). */
+  private lastHeard = 0;
+  /** Last ping-timer tick, to notice the computer waking from sleep. */
+  private lastTick = 0;
   private closed = false;
+  private wakeListeners: (() => void) | null = null;
 
   constructor(clientId: string) {
     this.clientId = clientId;
@@ -218,6 +231,7 @@ export class TeamClient {
       (conn?.url ?? null) !== (this.conn?.url ?? null) ||
       (conn?.token ?? null) !== (this.conn?.token ?? null);
     this.conn = conn;
+    if (conn) this.listenForWake();
     if (changed) {
       this.disconnectSocket();
       if (conn) this.connectSocket();
@@ -227,6 +241,8 @@ export class TeamClient {
 
   destroy() {
     this.closed = true;
+    this.wakeListeners?.();
+    this.wakeListeners = null;
     this.disconnectSocket();
     this.emitter.removeAllListeners();
   }
@@ -698,17 +714,19 @@ export class TeamClient {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.reconnectDelay = 1000;
+      this.lastHeard = this.lastTick = Date.now();
       this.setStatus('connected');
       this.pingTimer = activeWindow.setInterval(() => {
-        try {
-          ws.send(JSON.stringify({ type: 'ping' }));
-        } catch {
-          /* ignore */
-        }
-      }, 25000);
+        const now = Date.now();
+        // A tick far later than planned = the computer slept; the socket is likely dead.
+        const slept = now - this.lastTick > PING_EVERY_MS * 2;
+        this.lastTick = now;
+        this.probe(slept ? WAKE_PONG_TIMEOUT_MS : PONG_TIMEOUT_MS);
+      }, PING_EVERY_MS);
     };
     ws.onmessage = (m) => {
       if (this.ws !== ws) return;
+      this.heard();
       if (typeof m.data !== 'string') {
         this.emitter.emit('binary', new Uint8Array(m.data as ArrayBuffer));
         return;
@@ -739,7 +757,81 @@ export class TeamClient {
       activeWindow.clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
+    this.clearPongTimer();
     this.ws = null;
+  }
+
+  private heard() {
+    this.lastHeard = Date.now();
+    this.clearPongTimer();
+  }
+
+  private clearPongTimer() {
+    if (this.pongTimer != null) {
+      activeWindow.clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  /**
+   * Ping the server and drop the socket if nothing comes back in time.
+   * A socket can look open for minutes after sleep, a Wi-Fi change or the phone
+   * app being backgrounded, while nothing actually flows through it.
+   */
+  private probe(timeoutMs: number) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: 'ping' }));
+    } catch {
+      this.reconnectNow();
+      return;
+    }
+    if (this.pongTimer != null) return; // a probe is already waiting
+    const sentAt = Date.now();
+    this.pongTimer = activeWindow.setTimeout(() => {
+      this.pongTimer = null;
+      if (this.ws === ws && this.lastHeard < sentAt) this.reconnectNow();
+    }, timeoutMs);
+  }
+
+  /** Throw away the current socket (dead or not) and connect again right away. */
+  reconnectNow() {
+    if (this.closed || !this.conn) return;
+    this.disconnectSocket();
+    this.setStatus('disconnected');
+    this.reconnectDelay = 1000;
+    this.connectSocket();
+  }
+
+  /**
+   * Called when the network comes back, the window gets focus or the app returns
+   * to the foreground: connect at once if we're down, otherwise check the socket.
+   */
+  checkConnection() {
+    if (this.closed || !this.conn) return;
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
+    if (!this.socketOpen) {
+      this.reconnectNow();
+      return;
+    }
+    this.probe(WAKE_PONG_TIMEOUT_MS);
+  }
+
+  private listenForWake() {
+    if (this.wakeListeners || typeof window === 'undefined' || !window.addEventListener) return;
+    const check = () => this.checkConnection();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') check();
+    };
+    window.addEventListener('online', check);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', onVisible);
+    this.wakeListeners = () => {
+      window.removeEventListener('online', check);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }
 
   private disconnectSocket() {
