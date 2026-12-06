@@ -41,6 +41,7 @@ import { Companions } from './team/Companions';
 import { CanvasCards } from './team/canvasCards';
 import { registerCanvasDuplicate } from './canvasDuplicate';
 import { CanvasIcons } from './canvasIcons';
+import { registerCanvasColors } from './canvasColors';
 import { bindCardRefClicks } from './cardRefOpen';
 import { bindPhoneKeyboard } from './phoneKeyboard';
 import { CardRefSuggest } from './components/Editor/CardRefSuggest';
@@ -221,6 +222,7 @@ export default class KanbanPlugin extends Plugin {
     this.canvasCards.start();
     registerCanvasDuplicate(this);
     new CanvasIcons(this).start();
+    registerCanvasColors(this);
 
     this.registerEvent(
       this.app.workspace.on('window-open', (_: unknown, win: Window) => {
