@@ -623,8 +623,10 @@ export class NotesSync {
   }
 
   /**
-   * Notes a shared canvas links to that its project can't see (outside project folders, or
-   * in another project): tell the person once, with a button to share them.
+   * Notes a shared canvas links to that its project can't see. Ones outside every project
+   * folder are shared right away (moved into the project folder; Obsidian fixes the links).
+   * Ones in another project stay put, since moving them would take them from that project:
+   * tell the person once.
    */
   private checkCanvasLinks(id: string, data: CanvasData) {
     const m = this.metas.get(id);
@@ -636,47 +638,95 @@ export class NotesSync {
       const at = this.place(n.file);
       if (at && at.projectId === m.projectId) continue;
       if (at) elsewhere.push(n.file);
+      // Anything already under the team folder is never moved: while projects are still
+      // loading place() knows no folders yet, and "moving" such a file would only rename it.
+      else if (n.file.startsWith(`${this.root}/`)) continue;
       else if (this.app.vault.getAbstractFileByPath(n.file) instanceof TFile) outside.push(n.file);
     }
-    const key = `links:${id}:${[...outside, ...elsewhere].sort().join('|')}`;
-    if ((!outside.length && !elsewhere.length) || this.noticed.has(key)) return;
+    if (outside.length) this.queueShare(m.projectId, outside);
+    const key = `links:${id}:${[...elsewhere].sort().join('|')}`;
+    if (!elsewhere.length || this.noticed.has(key)) return;
     this.noticed.add(key);
     const name = m.localPath.split('/').pop()?.replace(/\.canvas$/, '') ?? 'This canvas';
     const project = this.projects.get(m.projectId)?.name ?? 'the project';
-    const frag = document.createDocumentFragment();
-    const list = (xs: string[]) => xs.map((x) => x.split('/').pop()).join(', ');
-    const p1 = frag.createEl('div', {
-      text: `Mad Kanban: “${name}” links to ${outside.length + elsewhere.length} file${outside.length + elsewhere.length === 1 ? '' : 's'} people in ${project} don't have.`,
-    });
-    p1.style.marginBottom = '6px';
-    if (outside.length) frag.createEl('div', { text: `Not shared: ${list(outside)}` });
-    if (elsewhere.length) frag.createEl('div', { text: `In another project: ${list(elsewhere)}` });
-    let notice: Notice;
-    if (outside.length) {
-      const btn = frag.createEl('button', { text: `Share them in ${project}`, cls: 'mod-cta' });
-      btn.style.marginTop = '8px';
-      btn.onclick = () => {
-        notice?.hide();
-        void this.shareLinked(m.projectId, outside);
-      };
-    }
-    notice = new Notice(frag, 0);
+    const list = elsewhere.map((x) => x.split('/').pop()).join(', ');
+    new Notice(
+      `Mad Kanban: “${name}” links to ${list}, which ${elsewhere.length === 1 ? 'is' : 'are'} in another project, so people in ${project} won't see ${elsewhere.length === 1 ? 'it' : 'them'}.`,
+      10000
+    );
   }
 
-  /** Move linked files into the project folder (Obsidian updates the links everywhere). */
+  /** Files waiting to be shared, per project; moved once the canvas has been quiet a moment. */
+  private shareQueue = new Map<string, Set<string>>();
+  private shareTimer: number | null = null;
+  private moving = 0;
+  private restoreConfig: (() => void) | null = null;
+
+  private queueShare(projectId: string, paths: string[]) {
+    let q = this.shareQueue.get(projectId);
+    if (!q) this.shareQueue.set(projectId, (q = new Set()));
+    paths.forEach((p) => q!.add(p));
+    // Wait until the canvas stops changing: its shared state must have caught up with the
+    // new box before the file moves, or the box can briefly point at the old path.
+    if (this.shareTimer != null) window.clearTimeout(this.shareTimer);
+    this.shareTimer = window.setTimeout(() => {
+      this.shareTimer = null;
+      const jobs = [...this.shareQueue];
+      this.shareQueue.clear();
+      void (async () => {
+        for (const [pid, set] of jobs) await this.shareLinked(pid, [...set]);
+      })();
+    }, 1500);
+  }
+
+  /** Move linked files into the project folder; links to them everywhere follow. */
   private async shareLinked(projectId: string, paths: string[]) {
     const folder = this.folders.get(projectId);
     if (!folder) return;
-    let moved = 0;
+    const moves: [string, string][] = [];
     for (const path of paths) {
       const f = this.app.vault.getAbstractFileByPath(path);
-      if (!(f instanceof TFile)) continue;
+      if (!(f instanceof TFile) || f.path.startsWith(`${this.root}/`)) continue;
       let to = `${this.root}/${folder}/${f.name}`;
       for (let i = 2; this.app.vault.getAbstractFileByPath(to); i++) to = `${this.root}/${folder}/${f.basename} (${i}).${f.extension}`;
-      await this.app.fileManager.renameFile(f, to);
-      moved++;
+      // Fix links to it everywhere without Obsidian's "Update links?" pop-up (which shows when
+      // "Automatically update internal links" is off, Obsidian's default). The move happens on
+      // its own, so the person never asked for it: leaving links broken would be worse.
+      const vault: any = this.app.vault;
+      if (this.moving++ === 0) {
+        const own = Object.prototype.hasOwnProperty.call(vault, 'getConfig');
+        const getConfig = vault.getConfig;
+        this.restoreConfig = () => (own ? (vault.getConfig = getConfig) : delete vault.getConfig);
+        vault.getConfig = function (key: string) {
+          return key === 'alwaysUpdateLinks' ? true : getConfig.apply(this, arguments as any);
+        };
+      }
+      try {
+        await this.app.fileManager.renameFile(f, to);
+        moves.push([path, to]);
+      } catch (e) {
+        console.warn('Mad Kanban: could not share', path, e);
+      } finally {
+        if (--this.moving === 0) this.restoreConfig?.();
+      }
     }
-    new Notice(`Mad Kanban: moved ${moved} file${moved === 1 ? '' : 's'} into ${this.root}/${folder} and shared ${moved === 1 ? 'it' : 'them'}.`, 6000);
+    if (!moves.length) return;
+    // Open canvases: make sure every box shows the file at its new place.
+    const moved = new Map(moves);
+    for (const leaf of this.app.workspace.getLeavesOfType('canvas')) {
+      const canvas: any = (leaf.view as any)?.canvas;
+      if (!canvas?.nodes) continue;
+      let changed = false;
+      for (const node of canvas.nodes.values()) {
+        const d = node.getData?.();
+        const to = d?.type === 'file' ? moved.get(d.file) : undefined;
+        if (!to) continue;
+        node.setData({ ...d, file: to });
+        changed = true;
+      }
+      if (changed) canvas.requestSave?.();
+    }
+    new Notice(`Mad Kanban: shared ${moves.map(([, to]) => to.split('/').pop()).join(', ')} (moved into ${this.root}/${folder}).`, 5000);
   }
 
   // ---------- docs <-> disk ----------
