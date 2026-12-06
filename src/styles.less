@@ -8570,3 +8570,51 @@ button.kanban-plugin__upload-cancel {
     text-align: left;
   }
 }
+
+// ---------- icons on canvases (src/canvasIcons.ts) ----------
+.mk-canvas-icon-node:not(.is-editing) .canvas-node-content > :not(.mk-canvas-icon) {
+  display: none;
+}
+.mk-canvas-icon-node.is-editing .mk-canvas-icon {
+  display: none;
+}
+// No box around an icon, except the selection outline.
+.mk-canvas-icon-node:not(.is-editing):not(.is-selected):not(.is-focused) .canvas-node-container {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.mk-canvas-icon-node:not(.is-editing) .canvas-node-container,
+.mk-canvas-icon-node:not(.is-editing) .canvas-node-content {
+  background: transparent;
+}
+.mk-canvas-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--text-normal);
+  svg.svg-icon {
+    width: 100%;
+    height: 100%;
+    stroke-width: 1.75;
+  }
+  &.is-unknown {
+    font-size: 0.8em;
+    color: var(--text-faint);
+    text-align: center;
+  }
+}
+.mk-canvas-icon-node.is-themed .mk-canvas-icon {
+  color: var(--canvas-color);
+}
+.mk-icon-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mk-icon-option-icon {
+  display: inline-flex;
+  color: var(--text-muted);
+}
