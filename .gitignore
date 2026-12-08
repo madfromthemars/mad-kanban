@@ -21,3 +21,7 @@ server/data
 *.db-*
 server/public/
 test/.out/
+
+# Release signing keys never go in the repo (docs/release-signing.md)
+*.pem
+release.json.sig

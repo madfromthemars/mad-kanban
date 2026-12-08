@@ -19,5 +19,15 @@ export interface ReleaseKey {
 
 export const RELEASE_KEYS: ReleaseKey[] = [
   // RELEASE-KEYS-BEGIN (scripts/sign-release.mjs reads this list)
+  // main key: ~/.hermes/secrets/mad-kanban-release-key.pem (owner's Mac)
+  {
+    id: '663325bef29c3423',
+    spki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPs/U0oRb+FajYu2k+5F+SVm9Nm24r+0x9r/Fsg9lqIK8xJuJoYhQbms40nspoBe6ebhw4PbAaor9kRwUCMdnFQ==',
+  },
+  // backup key: mad-kanban-release-key.backup.pem, to be kept offline (docs/release-signing.md)
+  {
+    id: 'e40d9ec56c4e3b11',
+    spki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExaBG6Lnb7h70xMaDEC/TM+o9G/izZB6sWUtJTLATnmSEVpFP8dH41C5Pj/Mau7N47kpzFlsEtPtUKVl/1PUvsw==',
+  },
   // RELEASE-KEYS-END
 ];

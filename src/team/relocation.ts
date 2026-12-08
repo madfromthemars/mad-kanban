@@ -32,11 +32,16 @@ export const HTTPS_MOVES: Record<string, string> = {
 };
 
 export function normalizeServerUrl(url: string | null | undefined) {
-  return String(url || '').trim().replace(/\/+$/, '');
+  return String(url || '')
+    .trim()
+    .replace(/\/+$/, '');
 }
 
 /** The https address to move to, when `url` is exactly a known plain address. */
-export function httpsMoveTarget(url: string | null | undefined, moves = HTTPS_MOVES): string | null {
+export function httpsMoveTarget(
+  url: string | null | undefined,
+  moves = HTTPS_MOVES
+): string | null {
   return moves[normalizeServerUrl(url)] ?? null;
 }
 
@@ -55,11 +60,13 @@ export async function checkHttpsMove(
 ): Promise<{ ok: boolean; reason?: string }> {
   try {
     const health = await get(`${to}/api/health?t=${Date.now()}`);
-    if (health.status !== 200 || health.json?.ok !== true) return { ok: false, reason: `health ${health.status}` };
+    if (health.status !== 200 || health.json?.ok !== true)
+      return { ok: false, reason: `health ${health.status}` };
     if (health.json?.movedTo) return { ok: false, reason: 'new address says it moved' };
     const me = await get(`${to}/api/me`, token);
     if (me.status !== 200) return { ok: false, reason: `key not accepted (${me.status})` };
-    if (me.json?.user?.id !== userId) return { ok: false, reason: 'key belongs to someone else there' };
+    if (me.json?.user?.id !== userId)
+      return { ok: false, reason: 'key belongs to someone else there' };
     return { ok: true };
   } catch (e) {
     return { ok: false, reason: String((e as Error)?.message || e) };
@@ -79,5 +86,7 @@ export interface StorageAlias {
 }
 
 export function storageUrlFor(url: string, alias: StorageAlias | null): string {
-  return alias && normalizeServerUrl(alias.url) === normalizeServerUrl(url) ? alias.storageUrl : url;
+  return alias && normalizeServerUrl(alias.url) === normalizeServerUrl(url)
+    ? alias.storageUrl
+    : url;
 }

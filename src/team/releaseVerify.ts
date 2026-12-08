@@ -7,13 +7,16 @@
 //                     (raw r||s, 64 bytes: the format WebCrypto produces and expects)
 // Nothing is written to disk until the signature, every hash, the plugin id and the
 // version (no downgrade) all check out.
-
 import { RELEASE_KEYS, ReleaseKey } from './releaseKeys';
 
 /** "2.10.0" > "2.9.3" (same rule as PluginUpdater.isNewerVersion; kept here so this file stays pure). */
 export function isNewerVersion(remote: string, local: string) {
-  const a = String(remote || '').split('.').map((n) => parseInt(n, 10) || 0);
-  const b = String(local || '').split('.').map((n) => parseInt(n, 10) || 0);
+  const a = String(remote || '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const b = String(local || '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const x = a[i] || 0;
     const y = b[i] || 0;
@@ -39,7 +42,8 @@ const b64dec = (s: string) => {
   for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
   return u8;
 };
-const hex = (buf: ArrayBuffer) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+const hex = (buf: ArrayBuffer) =>
+  Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 
 function subtle(): SubtleCrypto {
   const s = (globalThis as any).crypto?.subtle as SubtleCrypto | undefined;
@@ -52,7 +56,11 @@ export async function sha256Hex(data: ArrayBuffer | Uint8Array): Promise<string>
 }
 
 /** True when `sig` is a valid signature of `data` by one of `keys`. */
-export async function verifySignature(data: Uint8Array, sigB64: string, keys: ReleaseKey[] = RELEASE_KEYS): Promise<boolean> {
+export async function verifySignature(
+  data: Uint8Array,
+  sigB64: string,
+  keys: ReleaseKey[] = RELEASE_KEYS
+): Promise<boolean> {
   let sig: Uint8Array;
   try {
     sig = b64dec(sigB64);
@@ -61,8 +69,22 @@ export async function verifySignature(data: Uint8Array, sigB64: string, keys: Re
   }
   for (const k of keys) {
     try {
-      const key = await subtle().importKey('spki', b64dec(k.spki) as BufferSource, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-      if (await subtle().verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig as BufferSource, data as BufferSource)) return true;
+      const key = await subtle().importKey(
+        'spki',
+        b64dec(k.spki) as BufferSource,
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['verify']
+      );
+      if (
+        await subtle().verify(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          key,
+          sig as BufferSource,
+          data as BufferSource
+        )
+      )
+        return true;
     } catch {
       /* bad key entry or signature shape: try the next key */
     }
@@ -86,7 +108,10 @@ export async function fetchVerifiedRelease(opts: {
 }): Promise<{ manifest: ReleaseManifest; files: Record<ReleaseFile, ArrayBuffer> }> {
   const keys = opts.keys ?? RELEASE_KEYS;
   if (!keys.length) throw new ReleaseRejected('no release keys built in');
-  const [rel, sig] = await Promise.all([opts.fetchFile('release.json'), opts.fetchFile('release.json.sig')]);
+  const [rel, sig] = await Promise.all([
+    opts.fetchFile('release.json'),
+    opts.fetchFile('release.json.sig'),
+  ]);
   const relBytes = new Uint8Array(rel);
   if (!(await verifySignature(relBytes, new TextDecoder().decode(sig), keys))) {
     throw new ReleaseRejected('release signature is not valid');
@@ -97,17 +122,22 @@ export async function fetchVerifiedRelease(opts: {
   } catch {
     throw new ReleaseRejected('release.json is not valid JSON');
   }
-  if (manifest?.id !== opts.pluginId) throw new ReleaseRejected(`release is for another plugin (${manifest?.id})`);
+  if (manifest?.id !== opts.pluginId)
+    throw new ReleaseRejected(`release is for another plugin (${manifest?.id})`);
   if (!manifest.version || !isNewerVersion(manifest.version, opts.currentVersion)) {
-    throw new ReleaseRejected(`release ${manifest?.version} is not newer than ${opts.currentVersion}`);
+    throw new ReleaseRejected(
+      `release ${manifest?.version} is not newer than ${opts.currentVersion}`
+    );
   }
   const files = {} as Record<ReleaseFile, ArrayBuffer>;
   await Promise.all(
     RELEASE_FILES.map(async (name) => {
       const want = String(manifest.files?.[name] || '').toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(want)) throw new ReleaseRejected(`release.json has no hash for ${name}`);
+      if (!/^[0-9a-f]{64}$/.test(want))
+        throw new ReleaseRejected(`release.json has no hash for ${name}`);
       const bytes = await opts.fetchFile(name);
-      if ((await sha256Hex(bytes)) !== want) throw new ReleaseRejected(`${name} does not match the signed release`);
+      if ((await sha256Hex(bytes)) !== want)
+        throw new ReleaseRejected(`${name} does not match the signed release`);
       files[name] = bytes;
     })
   );
