@@ -271,6 +271,12 @@ function migrate(db) {
       used_at INTEGER
     );
   `);
+  // How each device last reached us: 'https' (through the reverse proxy) or 'plain'
+  // (straight to :8787, unencrypted). Lets the owner watch the move off the plain address.
+  // Additive: old rows just stay NULL until the device's next request. No addresses stored.
+  const devCols = db.prepare('PRAGMA table_info(devices)').all().map((c) => c.name);
+  if (!devCols.includes('last_transport')) db.exec('ALTER TABLE devices ADD COLUMN last_transport TEXT');
+  if (!devCols.includes('last_transport_at')) db.exec('ALTER TABLE devices ADD COLUMN last_transport_at INTEGER');
 }
 
 export const ROLES = ['owner', 'host', 'user'];
@@ -368,6 +374,42 @@ export function touchDevice(db, deviceId, now = Date.now()) {
   if (deviceId) db.prepare('UPDATE devices SET last_seen = ? WHERE id = ? AND last_seen < ?').run(now, deviceId, now);
 }
 
+/**
+ * Remember how a device reached us ('https' | 'plain'). Writes only when the value changes
+ * or the stored time is over a minute old, so busy devices don't write on every request.
+ */
+export function noteTransport(db, deviceId, transport, now = Date.now()) {
+  if (!deviceId || (transport !== 'https' && transport !== 'plain')) return;
+  db.prepare(
+    `UPDATE devices SET last_transport = ?, last_transport_at = ?
+     WHERE id = ? AND (last_transport IS NOT ? OR last_transport_at IS NULL OR last_transport_at < ?)`
+  ).run(transport, now, deviceId, transport, now - 60_000);
+}
+
+/** Every active device with how it last connected (owner-only views). */
+export function deviceTransports(db) {
+  return db
+    .prepare(
+      `SELECT d.id, d.name, d.platform, d.kind, d.last_seen, d.last_transport, d.last_transport_at,
+              u.id AS user_id, u.name AS user_name
+       FROM devices d JOIN users u ON u.id = d.user_id
+       WHERE d.revoked_at IS NULL AND u.disabled = 0
+       ORDER BY u.name, d.last_seen DESC`
+    )
+    .all()
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      platform: r.platform,
+      ...(r.kind === 'ai' ? { kind: 'ai' } : {}),
+      lastSeen: r.last_seen,
+      lastTransport: r.last_transport || null,
+      lastTransportAt: r.last_transport_at || null,
+      userId: r.user_id,
+      userName: r.user_name,
+    }));
+}
+
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
 const PLATFORMS = ['ios', 'android', 'mac', 'windows', 'linux', ''];
 
@@ -392,6 +434,11 @@ function rowToDevice(r) {
   };
 }
 
+/** Same as rowToDevice plus how it last connected; only for the owner's views. */
+function rowToDeviceWithTransport(r) {
+  return { ...rowToDevice(r), lastTransport: r.last_transport || null, lastTransportAt: r.last_transport_at || null };
+}
+
 /** A new device key for userId. The key is returned once and only its hash is stored. */
 export function createDevice(db, userId, name, platform, kind = '') {
   const token = newToken();
@@ -403,11 +450,11 @@ export function createDevice(db, userId, name, platform, kind = '') {
   return { token, device: rowToDevice(db.prepare('SELECT * FROM devices WHERE id = ?').get(id)) };
 }
 
-export function listDevices(db, userId) {
+export function listDevices(db, userId, { withTransport = false } = {}) {
   return db
     .prepare('SELECT * FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY last_seen DESC')
     .all(userId)
-    .map(rowToDevice);
+    .map(withTransport ? rowToDeviceWithTransport : rowToDevice);
 }
 
 export function getDevice(db, userId, id) {

@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -35,6 +36,8 @@ import {
   openDb,
   userByToken,
   touchDevice,
+  noteTransport,
+  deviceTransports,
   createDevice,
   createPairingCode,
   getDevice,
@@ -144,9 +147,62 @@ function bearer(req) {
   return m ? m[1].trim() : null;
 }
 
+// ---------- transport: https through the reverse proxy, or plain :8787 ----------
+// TRUSTED_PROXY = comma-separated hostnames or IPs of the reverse proxy in front of us
+// (on the VPS: "edge", the Caddy container on the shared docker network). A request counts
+// as https only when its TCP peer is that proxy AND it carries X-Forwarded-Proto/Host:
+// anyone can send those headers straight to :8787, so the headers alone prove nothing.
+const TRUSTED_PROXY = (process.env.TRUSTED_PROXY || '').split(',').map((s) => s.trim()).filter(Boolean);
+let proxyIps = new Set();
+let proxyResolvedAt = 0;
+const normIp = (a) => String(a || '').replace(/^::ffff:/, '');
+async function resolveProxies() {
+  proxyResolvedAt = Date.now();
+  const next = new Set();
+  for (const name of TRUSTED_PROXY) {
+    try {
+      for (const a of await dns.promises.lookup(name, { all: true })) next.add(normIp(a.address));
+    } catch {
+      /* proxy not up yet: its requests count as plain until the next lookup */
+    }
+  }
+  proxyIps = next;
+}
+if (TRUSTED_PROXY.length) {
+  void resolveProxies();
+  setInterval(() => void resolveProxies(), 60_000).unref();
+}
+
+export function transportOf(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (!proto && !req.headers['x-forwarded-host']) return 'plain';
+  if (proto && proto !== 'https') return 'plain';
+  if (proxyIps.has(normIp(req.socket?.remoteAddress))) return 'https';
+  // The proxy may have restarted with a new address: look again (at most every 10 s).
+  if (TRUSTED_PROXY.length && Date.now() - proxyResolvedAt > 10_000) void resolveProxies();
+  return 'plain';
+}
+
+// Skip the db when nothing changed (every request authenticates).
+const transportSeen = new Map(); // deviceId -> { t, at }
+function recordTransport(user, req) {
+  if (!user?.deviceId) return;
+  const t = transportOf(req);
+  const now = Date.now();
+  const last = transportSeen.get(user.deviceId);
+  if (last && last.t === t && now - last.at < 60_000) return;
+  transportSeen.set(user.deviceId, { t, at: now });
+  try {
+    noteTransport(db, user.deviceId, t, now);
+  } catch (e) {
+    console.warn(`transport: ${e.message}`);
+  }
+}
+
 function requireUser(req) {
   const user = userByToken(db, bearer(req));
   if (!user) throw new OpError(401, 'invalid or missing token');
+  recordTransport(user, req);
   // AI keys only work through /mcp, which allows a limited set of actions.
   if (user.isAi) throw new OpError(403, 'AI keys only work with the MCP endpoint (/mcp)');
   return user;
@@ -338,7 +394,8 @@ function onlineDeviceIds() {
 function deviceList(userId, me) {
   const online = onlineDeviceIds();
   const now = Date.now();
-  return listDevices(db, userId).map((d) => ({
+  // How each device last connected (https / plain) is for the owner only.
+  return listDevices(db, userId, { withTransport: me.role === 'owner' }).map((d) => ({
     ...d,
     ...(online.has(d.id) ? { lastSeen: now, online: true } : {}),
     current: d.id === me.deviceId,
@@ -557,6 +614,19 @@ route('POST', '/api/team/users/:id/token', (req, params) => {
   return { join: joinString(token) };
 });
 
+// Owner only: every device and how it last connected, to watch the move off the plain
+// http://<ip>:8787 address (`?transport=plain` lists only those still on it).
+route('GET', '/api/team/devices', (req, params, url) => {
+  const me = requireUser(req);
+  if (me.role !== 'owner') throw new OpError(403, 'only the owner can see this');
+  const online = onlineDeviceIds();
+  const only = url.searchParams.get('transport');
+  const devices = deviceTransports(db)
+    .map((d) => (online.has(d.id) ? { ...d, online: true, lastSeen: Date.now() } : d))
+    .filter((d) => !only || (only === 'unknown' ? !d.lastTransport : d.lastTransport === only));
+  return { devices };
+});
+
 route('GET', '/api/team/users/:id/devices', (req, params) => {
   const me = requireHost(req);
   const target = requireManageable(me, params.id);
@@ -730,8 +800,12 @@ route('GET', '/api/boards/:id/members', (req, params) => {
 });
 route('DELETE', '/api/boards/:id', (req, params) => {
   const user = requireUser(req);
-  requireBoard(user, params.id);
+  requireBoard(user, params.id, { member: false });
+  // Deleting a board removes every card on it, including projects the caller can't see:
+  // only the owner (who sees every project) may do that. Hosts and users get 403.
+  if (user.role !== 'owner') throw new OpError(403, 'only the owner can delete a board');
   deleteBoard(db, params.id);
+  console.log(`${new Date().toISOString()} boards: ${user.name} deleted board ${params.id}`);
   broadcast({ type: 'boards.changed', boardId: params.id, deleted: true, ts: Date.now() });
   return { ok: true };
 });
@@ -1103,7 +1177,7 @@ function handleMoved(req, res, url) {
 
 // ---------- server ----------
 
-const mcp = createMcp({ db, runOps, postComment });
+const mcp = createMcp({ db, runOps, postComment, onAuth: recordTransport });
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -1165,6 +1239,7 @@ server.on('upgrade', (req, socket, head) => {
     socket.destroy();
     return;
   }
+  recordTransport(user, req);
   wss.handleUpgrade(req, socket, head, (ws) => {
     const entry = { ws, user, alive: true };
     sockets.add(entry);

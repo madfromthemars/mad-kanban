@@ -56,6 +56,25 @@ the plugin then swaps it for a key of its own for that device.
 
 `PUBLIC_URL` should be the https address: pairing links and join strings use it.
 
+### Who still uses the plain address
+
+Each device row keeps `last_transport` (`https` or `plain`) and `last_transport_at`, updated
+on its REST calls, live connection and MCP calls. No IP addresses are stored.
+A request counts as `https` only when its TCP peer is the reverse proxy named in
+`TRUSTED_PROXY` (comma-separated hostnames/IPs; on the VPS `edge`, the Caddy container,
+set in `docker-compose.override.yml`) and it carries `X-Forwarded-Proto`/`-Host`. Without
+`TRUSTED_PROXY` everything counts as `plain`.
+
+- Owner only: `GET /api/team/devices[?transport=plain|https|unknown]`, plus
+  `lastTransport`/`lastTransportAt` in the owner's device lists.
+- On the server: `docker exec -w /app kanban-team node cli.js transports plain`
+  (`unknown` = not seen since tracking started).
+
+## Boards
+
+Only the owner can delete a board (`DELETE /api/boards/:id`), because it removes every card
+on it, including projects other people can't see. Hosts and users get 403.
+
 ## History (for reports)
 
 The server keeps a permanent log for "how did this week / month go?" questions (`history.js`):

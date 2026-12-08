@@ -821,6 +821,7 @@ export function createMcp(deps) {
     if (req.method === 'OPTIONS') return sendJson(res, 204, null);
     const m = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
     const user = m ? userByToken(db, m[1].trim()) : null;
+    if (user) deps.onAuth?.(user, req);
     if (!user) {
       return sendJson(res, 401, { error: 'Missing or invalid AI key (Authorization: Bearer <key>)' }, { 'WWW-Authenticate': 'Bearer' });
     }

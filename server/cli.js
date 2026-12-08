@@ -7,7 +7,9 @@
 //   node cli.js rename-user <id> <name>
 //   node cli.js list-boards          list boards
 //   node cli.js client-logs [hours] [user name]   errors reported by plugins (default 72h)
-import { addToGeneral, createUser, disableUser, listClientLogs, listUsers, openDb, renameUser, setUserRole } from './db.js';
+//   node cli.js transports [plain|https|unknown]  devices and how they last connected
+//                                    (plain = straight to http://<ip>:8787, unencrypted)
+import { addToGeneral, createUser, deviceTransports, disableUser, listClientLogs, listUsers, openDb, renameUser, setUserRole } from './db.js';
 
 const DATA_DIR = process.env.DATA_DIR || './data';
 const PORT = Number(process.env.PORT || 8787);
@@ -83,8 +85,19 @@ switch (cmd) {
     }
     break;
   }
+  case 'transports': {
+    const only = args[0];
+    if (only && !['plain', 'https', 'unknown'].includes(only)) die('usage: transports [plain|https|unknown]');
+    const when = (t) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') : '-');
+    const rows = deviceTransports(db).filter((d) => !only || (only === 'unknown' ? !d.lastTransport : d.lastTransport === only));
+    const count = (t) => deviceTransports(db).filter((d) => (t ? d.lastTransport === t : !d.lastTransport)).length;
+    for (const d of rows)
+      console.log(`${(d.lastTransport || 'unknown').padEnd(7)}\t${d.userName}\t${d.name}${d.kind === 'ai' ? ' (AI key)' : ''}\t${d.platform || '?'}\tseen ${when(d.lastSeen)}\ttransport at ${when(d.lastTransportAt)}`);
+    console.log(`total: https ${count('https')}, plain ${count('plain')}, unknown ${count(null)} (unknown = not seen since tracking started)`);
+    break;
+  }
   default:
-    die('commands: add-user <name> | list-users | set-role <id> <role> | rename-user <id> <name> | remove-user <id> | list-boards | client-logs [hours] [user]');
+    die('commands: transports [plain|https|unknown] | add-user <name> | list-users | set-role <id> <role> | rename-user <id> <name> | remove-user <id> | list-boards | client-logs [hours] [user]');
 }
 
 db.close();
