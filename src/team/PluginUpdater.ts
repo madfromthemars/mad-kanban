@@ -1,5 +1,6 @@
 import { Notice, requestUrl } from 'obsidian';
 import type KanbanPlugin from 'src/main';
+import { ReleaseRejected, fetchVerifiedRelease } from './releaseVerify';
 
 const CHECK_EVERY_MS = 30 * 60 * 1000;
 const FIRST_CHECK_DELAY_MS = 15 * 1000;
@@ -82,25 +83,37 @@ export class PluginUpdater {
         return;
       }
 
-      const [js, css] = await Promise.all([
-        requestUrl({ url: `${base}/plugin/main.js?v=${encodeURIComponent(remote.version)}`, throw: false }),
-        requestUrl({ url: `${base}/plugin/styles.css?v=${encodeURIComponent(remote.version)}`, throw: false }),
-      ]);
-      if (js.status !== 200 || css.status !== 200) throw new Error('download failed');
-      const code = js.text;
-      if (code.length < 50000 || !code.includes('kanban')) throw new Error('downloaded main.js looks wrong');
+      // Signed releases only: nothing is written until release.json's signature, every file's
+      // hash, the plugin id and the version (never below what runs now) check out.
+      const running = this.plugin.manifest.version;
+      const { manifest: release, files } = await fetchVerifiedRelease({
+        pluginId: this.plugin.manifest.id,
+        currentVersion: isNewerVersion(local, running) ? local : running,
+        fetchFile: async (name) => {
+          const r = await requestUrl({ url: `${base}/plugin/${name}?v=${encodeURIComponent(remote.version)}`, throw: false });
+          if (r.status !== 200) throw new Error(`download failed (${name}: HTTP ${r.status})`);
+          return r.arrayBuffer;
+        },
+      });
 
       const dir = this.plugin.manifest.dir;
       const adapter = this.plugin.app.vault.adapter;
-      await adapter.write(`${dir}/styles.css`, css.text);
-      await adapter.write(`${dir}/main.js`, code);
-      await adapter.write(`${dir}/manifest.json`, JSON.stringify(remote, null, '\t'));
-      this.installedVersion = remote.version;
+      await adapter.writeBinary(`${dir}/styles.css`, files['styles.css']);
+      await adapter.writeBinary(`${dir}/main.js`, files['main.js']);
+      await adapter.writeBinary(`${dir}/manifest.json`, files['manifest.json']);
+      this.installedVersion = release.version;
 
-      this.announce(remote.version);
+      this.announce(release.version);
     } catch (e) {
-      console.error('[Kanban] plugin update failed', e);
-      if (manual) new Notice(`Kanban: update failed (${e?.message || e})`);
+      if (e instanceof ReleaseRejected) {
+        // Keep the current version. Only the owner hears about it; teammates see nothing.
+        console.warn(`[Kanban] update refused, keeping the current version: ${e.message}`);
+        if (this.plugin.team?.isOwner) new Notice(`Mad Kanban: the update on the server was refused (${e.message}). Check the release.`, 15000);
+        else if (manual) new Notice('Kanban: no update to install right now.');
+      } else {
+        console.error('[Kanban] plugin update failed', e);
+        if (manual) new Notice(`Kanban: update failed (${e?.message || e})`);
+      }
       this.plugin.reportWarning('update', e);
     } finally {
       this.busy = false;
