@@ -1134,9 +1134,12 @@ function handleStatic(req, res, pathname) {
     }
     return true;
   }
-  m = /^\/plugin\/(manifest\.json|main\.js|styles\.css)$/.exec(pathname);
+  // release.json + release.json.sig: the signed list of file hashes (docs/release-signing.md).
+  m = /^\/plugin\/(manifest\.json|main\.js|styles\.css|release\.json|release\.json\.sig)$/.exec(pathname);
   if (m) {
-    const mime = m[1].endsWith('.json')
+    const mime = m[1].endsWith('.sig')
+      ? 'text/plain'
+      : m[1].endsWith('.json')
       ? 'application/json'
       : m[1].endsWith('.js')
         ? 'application/javascript'

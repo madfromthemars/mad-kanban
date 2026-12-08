@@ -11,12 +11,12 @@ import WebSocket from 'ws';
 const ADMIN = 'test-admin';
 const servers = [];
 
-async function startServer(env) {
+async function startServer(env, publicDir) {
   const port = 19300 + Math.floor(Math.random() * 600);
   const dataDir = mkdtempSync(path.join(tmpdir(), 'kanban-sec-'));
   const proc = spawn(process.execPath, ['index.js'], {
     cwd: path.resolve(import.meta.dirname, '..'),
-    env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, ADMIN_TOKEN: ADMIN, TELEGRAM_BOT_TOKEN: '', ...env },
+    env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, ADMIN_TOKEN: ADMIN, TELEGRAM_BOT_TOKEN: '', ...(publicDir ? { PUBLIC_DIR: publicDir } : {}), ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve, reject) => {
@@ -186,4 +186,21 @@ test('no TRUSTED_PROXY: everything is plain; migration is additive on an old dat
   assert.ok(cols.includes('last_transport') && cols.includes('last_transport_at'));
   assert.deepEqual(afterRows.map((r) => ({ ...r })), before.map((r) => ({ ...r })));
   assert.equal((await s.api('GET', '/api/team/devices', null, owner.key)).status, 200);
+});
+
+test('serves the signed release files next to the plugin', async () => {
+  const pub = mkdtempSync(path.join(tmpdir(), 'kanban-pub-'));
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(path.join(pub, 'plugin'));
+  writeFileSync(path.join(pub, 'plugin', 'release.json'), '{"version":"9.9.9"}');
+  writeFileSync(path.join(pub, 'plugin', 'release.json.sig'), 'c2ln\n');
+  const s = await startServer({}, pub);
+  let r = await fetch(`${s.base}/plugin/release.json`);
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), '{"version":"9.9.9"}');
+  r = await fetch(`${s.base}/plugin/release.json.sig`);
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), 'c2ln\n');
+  assert.equal((await fetch(`${s.base}/plugin/other.json`)).status, 404);
+  rmSync(pub, { recursive: true, force: true });
 });
