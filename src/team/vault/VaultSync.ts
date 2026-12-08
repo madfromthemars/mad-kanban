@@ -123,9 +123,9 @@ export class VaultSync {
   static pendingTransfer: { url: string; code: string; key: string } | null = null;
 
   constructor(private team: TeamManager) {
-    const conn = team.client.conn!;
+    // Named after the old address after an http -> https move (same server, same keys).
     let h = 0;
-    for (const ch of conn.url) h = (h * 31 + ch.charCodeAt(0)) | 0;
+    for (const ch of team.storageUrl) h = (h * 31 + ch.charCodeAt(0)) | 0;
     this.store = new VaultKeystore(`mk-vault-${(h >>> 0).toString(36)}-${team.user!.id}`);
   }
 

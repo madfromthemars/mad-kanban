@@ -19,6 +19,9 @@ export interface TeamDevice {
   current?: boolean;
   /** 'ai' = an AI assistant's key (works only with the MCP endpoint). */
   kind?: 'ai';
+  /** Owner only: how it last connected ('plain' = the old unencrypted http address). */
+  lastTransport?: 'https' | 'plain' | null;
+  lastTransportAt?: number | null;
 }
 
 /** Every card belongs to one project; people see only cards of projects they're in. */

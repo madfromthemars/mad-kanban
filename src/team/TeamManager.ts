@@ -20,8 +20,16 @@ import {
 import { NotesSync } from './notes/NotesSync';
 import { VaultSync } from './vault/VaultSync';
 import { PasswordFiles } from './vault/files';
-import { DeviceMarker, defaultDeviceName, devicePlatform, loadDeviceMarker, saveDeviceMarker } from './devices';
-import { relocationTarget } from './relocation';
+import {
+  DeviceMarker,
+  defaultDeviceName,
+  devicePlatform,
+  loadDeviceMarker,
+  loadStorageAlias,
+  saveDeviceMarker,
+  saveStorageAlias,
+} from './devices';
+import { checkHttpsMove, httpsMoveTarget, isDowngrade, relocationTarget, storageUrlFor } from './relocation';
 import { TeamMirror } from './TeamMirror';
 import { SyncState, TeamSync } from './TeamSync';
 import { newTeamId } from './ids';
@@ -51,6 +59,8 @@ export interface CardInfo {
 
 const MIRROR_POLL_MS = 120000;
 const RELOCATION_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+/** After a failed try at the https address, wait this long before the next one. */
+const HTTPS_RETRY_MS = 20 * 60 * 1000;
 
 /**
  * Plugin-wide owner of the team connection: one client, the current user, the
@@ -181,6 +191,7 @@ export class TeamManager {
       this.emitter.emit('users', users);
       // Servers from before device keys don't answer with `device` at all.
       if ('device' in who) void this.ensureOwnDeviceKey(who.device);
+      void this.moveToHttps();
       void this.updateNotes();
       void this.updateVault();
     } catch (e) {
@@ -378,6 +389,7 @@ export class TeamManager {
   async checkRelocation(): Promise<boolean> {
     const base = this.plugin.settings['team-server-url'];
     if (!base || !this.plugin.settings['team-token']) return false;
+    if (await this.moveToHttps()) return true;
     try {
       const res = await requestUrl({
         url: `${base}/api/health?t=${Date.now()}`,
@@ -391,9 +403,73 @@ export class TeamManager {
     }
   }
 
+  /**
+   * Name of the local stores (note drafts, password keys) for the current server. After an
+   * http -> https move of the same server it stays the old address, so nothing goes missing.
+   */
+  get storageUrl(): string {
+    const url = this.client.conn?.url || this.plugin.settings['team-server-url'] || '';
+    return storageUrlFor(url, loadStorageAlias(this.plugin.app));
+  }
+
+  private httpsTriedAt = 0;
+  private movingToHttps = false;
+
+  /**
+   * Saved with the old plain address of a server that also has https (HTTPS_MOVES)? Check
+   * the https address answers and takes our key, then switch to it. On any doubt keep the
+   * old address and try again later: nothing is lost and nobody has to do anything.
+   */
+  async moveToHttps(): Promise<boolean> {
+    const from = this.plugin.settings['team-server-url'];
+    const token = this.plugin.settings['team-token'];
+    const to = httpsMoveTarget(from);
+    if (!to || !from || !token || !this.user || this.destroyed || this.movingToHttps) return false;
+    if (Date.now() - this.httpsTriedAt < HTTPS_RETRY_MS) return false;
+    this.httpsTriedAt = Date.now();
+    this.movingToHttps = true;
+    try {
+      const check = await checkHttpsMove(to, token, this.user.id, async (url, bearer) => {
+        const res = await requestUrl({
+          url,
+          headers: { 'Cache-Control': 'no-cache', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+          throw: false,
+        });
+        let json: any = null;
+        try {
+          json = res.json;
+        } catch {
+          /* not json */
+        }
+        return { status: res.status, json };
+      });
+      // Signed out or switched server meanwhile: leave it alone.
+      if (this.plugin.settings['team-server-url'] !== from || this.plugin.settings['team-token'] !== token) return false;
+      if (!check.ok) {
+        console.log(`[Kanban team] staying on ${from} for now (secure address not ready: ${check.reason})`);
+        return false;
+      }
+      // Keep local stores named after the old address before anything restarts.
+      const prev = loadStorageAlias(this.plugin.app);
+      saveStorageAlias(this.plugin.app, { url: to, storageUrl: storageUrlFor(from, prev) });
+      const moved = await this.relocate(to, { quiet: true });
+      if (moved) new Notice('Mad Kanban now uses a secure connection.', 5000);
+      return moved;
+    } catch (e) {
+      console.warn('[Kanban team] could not switch to the secure address; will try again later', e);
+      return false;
+    } finally {
+      this.movingToHttps = false;
+    }
+  }
+
   /** Point this plugin at the team server's new address, keeping the token. */
-  async relocate(to: string): Promise<boolean> {
+  async relocate(to: string, { quiet = false } = {}): Promise<boolean> {
     if (this.destroyed || this.relocating || this.plugin.settings['team-server-url'] === to) return false;
+    if (isDowngrade(this.plugin.settings['team-server-url'], to)) {
+      console.warn(`[Kanban team] ignoring a move from https to plain ${to}`);
+      return false;
+    }
     // Never bounce straight back: two servers pointing at each other must not
     // make us rewrite settings in a loop (concurrent saves once emptied data.json).
     const last = this.lastRelocation;
@@ -408,7 +484,7 @@ export class TeamManager {
       await this.plugin.saveSettings();
       this.lastRelocation = { from, at: Date.now() };
       console.log(`[Kanban team] server moved: ${from} -> ${to}`);
-      new Notice(`Mad Kanban: team server moved to ${to}`);
+      if (!quiet) new Notice(`Mad Kanban: team server moved to ${to}`);
       await this.configureFromSettings();
       return true;
     } finally {

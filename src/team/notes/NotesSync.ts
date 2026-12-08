@@ -211,7 +211,8 @@ export class NotesSync {
     this.root = plugin.settings['team-notes-folder'] || 'Team';
     const host = (() => {
       try {
-        return new URL(manager.client.conn!.url).host;
+        // Named after the old address after an http -> https move (same server, same drafts).
+        return new URL(manager.storageUrl).host;
       } catch {
         return 'server';
       }

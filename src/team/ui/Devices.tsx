@@ -7,6 +7,7 @@ import { Icon } from 'src/components/Icon/Icon';
 import type { TeamManager } from '../TeamManager';
 import { PairingLink, parsePairingLink } from '../TeamClient';
 import { PLATFORM_ICON, PLATFORM_LABEL, deviceIcon, deviceLabel, lastSeenText } from '../devices';
+import { httpsMoveTarget } from '../relocation';
 import { TeamDevice } from '../types';
 import { confirmAction, promptText } from './modals';
 
@@ -105,7 +106,9 @@ export class AddDeviceModal extends Modal {
     }
     if (this.closed) return;
     // The server's public (https) address when it gives one; ours otherwise.
-    const base = this.team.plugin.settings['team-server-url'];
+    // Never hand out the old plain address: use its https twin when there is one.
+    const saved = this.team.plugin.settings['team-server-url'];
+    const base = httpsMoveTarget(saved) ?? saved;
     let link = code.link && parsePairingLink(code.link) ? code.link : `${base}/pair#${code.code}`;
     // Passwords set up here: the QR also carries a one-time key that opens your key on the
     // new device (in the #fragment, so it never reaches the server).
@@ -272,7 +275,7 @@ export function renderDevicesSection(containerEl: HTMLElement, team: TeamManager
     for (const d of devices) {
       const row = new Setting(list)
         .setName(d.current ? `${d.name} (this device)` : d.name)
-        .setDesc(`${deviceLabel(d)} · ${lastSeenText(d.lastSeen, d.current)}`);
+        .setDesc(`${deviceLabel(d)} · ${lastSeenText(d.lastSeen, d.current)}${transportText(d)}`);
       const icon = createSpan({ cls: c('device-icon') });
       setIcon(icon, deviceIcon(d));
       row.nameEl.prepend(icon);
@@ -333,6 +336,13 @@ export function renderDevicesSection(containerEl: HTMLElement, team: TeamManager
 }
 
 /** Manage team → a person's devices, for hosts and the owner. */
+/** Owner only (the server sends lastTransport to the owner): how the device last connected. */
+function transportText(d: TeamDevice) {
+  if (d.lastTransport === 'https') return ' · secure address';
+  if (d.lastTransport === 'plain') return ' · old address (not encrypted)';
+  return '';
+}
+
 export function PersonDevices({ team, userId, name }: { team: TeamManager; userId: string; name: string }) {
   const [devices, setDevices] = useState<TeamDevice[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -373,7 +383,10 @@ export function PersonDevices({ team, userId, name }: { team: TeamManager; userI
         <div key={d.id} className={c('mt-device')}>
           <Icon name={deviceIcon(d)} />
           <span className={c('mt-device-name')}>{d.name}</span>
-          <span className={c('mt-muted')}>{lastSeenText(d.lastSeen)}</span>
+          <span className={c('mt-muted')}>
+            {lastSeenText(d.lastSeen)}
+            {transportText(d)}
+          </span>
           <a className={`${c('mt-link')} is-danger`} onClick={() => void remove(d)}>
             Remove
           </a>

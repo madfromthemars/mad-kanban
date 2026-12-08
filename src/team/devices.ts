@@ -1,5 +1,6 @@
 import { App, Platform } from 'obsidian';
 
+import type { StorageAlias } from './relocation';
 import type { TeamDevice } from './types';
 
 export type DevicePlatform = TeamDevice['platform'];
@@ -98,6 +99,27 @@ export function loadDeviceMarker(app: App): DeviceMarker | null {
   } catch {
     return null;
   }
+}
+
+const ALIAS_KEY = 'mad-kanban-storage-alias';
+
+/** See StorageAlias in relocation.ts. Kept outside the vault, like the device marker. */
+export function loadStorageAlias(app: App): StorageAlias | null {
+  const a = app as LocalStorageApp;
+  try {
+    const raw = a.loadLocalStorage ? a.loadLocalStorage(ALIAS_KEY) : window.localStorage.getItem(`${a.appId || ''}-${ALIAS_KEY}`);
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return v && typeof v.url === 'string' && typeof v.storageUrl === 'string' ? (v as StorageAlias) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStorageAlias(app: App, alias: StorageAlias) {
+  const a = app as LocalStorageApp;
+  const value = JSON.stringify(alias);
+  if (a.saveLocalStorage) a.saveLocalStorage(ALIAS_KEY, value);
+  else window.localStorage.setItem(`${a.appId || ''}-${ALIAS_KEY}`, value);
 }
 
 export function saveDeviceMarker(app: App, marker: DeviceMarker) {
