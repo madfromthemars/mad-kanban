@@ -168,6 +168,8 @@ class LiveDoc {
 interface CanvasHook {
   canvas: any;
   id: string;
+  /** The live doc this hook writes into (a dropped one means the hook is stale). */
+  d: LiveDoc;
   unhook: () => void;
   shown: CanvasData;
   timer: number | null;
@@ -962,7 +964,7 @@ export class NotesSync {
     const d0 = this.live.get(m.id);
     // An open canvas syncs through the canvas itself (see hookCanvas); its file saves are
     // just Obsidian writing what it shows. Never merge those back.
-    if (m.kind === 'canvas' && this.isHooked(m.id) && d0?.known) {
+    if (m.kind === 'canvas' && d0?.known && this.hookedDoc(m.id) === d0) {
       await this.saveMeta({ ...m, base: text, mtime: f.stat.mtime } as DocMeta);
       const data = parseCanvas(text);
       if (data) {
@@ -1450,6 +1452,12 @@ export class NotesSync {
     return false;
   }
 
+  /** The live doc an open canvas of `id` writes into, if it's still the current one. */
+  private hookedDoc(id: string) {
+    for (const h of this.hooks.values()) if (h.id === id && this.live.get(id) === h.d) return h.d;
+    return null;
+  }
+
   hookCanvases() {
     if (this.destroyed) return;
     const open = new Set<any>();
@@ -1457,10 +1465,13 @@ export class NotesSync {
       const view = leaf.view as any;
       const canvas = view?.canvas;
       const m = view?.file ? this.metaByPath(view.file.path) : null;
-      if (!canvas || !m || m.kind !== 'canvas') continue;
+      // Not on the server yet (just created): hook once doc.create returns (adoptCreated).
+      // Subscribing earlier gets "not found", which drops the live doc under the hook.
+      if (!canvas || !m || m.kind !== 'canvas' || !m.syncedAt) continue;
       open.add(canvas);
       const h = this.hooks.get(canvas);
-      if (h && h.id === m.id) continue;
+      // Same doc and its live doc wasn't dropped (server error/close): keep it.
+      if (h && h.id === m.id && this.live.get(h.id) === h.d) continue;
       if (h) this.unhookCanvas(h);
       this.hookCanvas(canvas, m.id);
     }
@@ -1470,7 +1481,7 @@ export class NotesSync {
   private hookCanvas(canvas: any, id: string) {
     const sync = this;
     const d = this.hold(id, 'canvas', 'canvas');
-    const h: CanvasHook = { canvas, id, unhook: () => {}, shown: canvas.getData(), timer: null };
+    const h: CanvasHook = { canvas, id, d, unhook: () => {}, shown: canvas.getData(), timer: null };
     // Shared canvases rely on Advanced Canvas; ask again if it's still missing.
     this.plugin.companions?.check();
     const unhook = around(canvas, {
@@ -1480,7 +1491,9 @@ export class NotesSync {
           // Local change -> Yjs right away; Obsidian's own file save comes later.
           h.timer = window.setTimeout(() => {
             h.timer = null;
-            if (!sync.live.has(id) || !d.known) return;
+            // A dropped doc: leave h.shown alone so the change goes up after re-hooking
+            // (Obsidian's file save also merges it in, see onModify).
+            if (sync.live.get(id) !== d || !d.known) return;
             const now = canvas.getData();
             d.ydoc.transact(() => applyCanvas(d.ydoc, sync.toShared(h.shown), sync.toShared(now)), FROM_CANVAS);
             h.shown = now;

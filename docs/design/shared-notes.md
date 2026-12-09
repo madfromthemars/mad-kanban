@@ -244,5 +244,10 @@ Safety rules learned in end-to-end testing (two real Obsidian vaults, local serv
    never unshared.
 7. A doc that isn't loaded on this device yet (offline, never fetched) is never merged into
    or bound; its local edits are merged after the first sync, against `base`.
+8. A canvas is hooked only once the server has it (`syncedAt` set). Hooking a just-created
+   canvas before `doc.create` returned got "not found", dropped the live doc under the hook,
+   and every later edit (text, color, move) went nowhere while file saves were skipped as
+   "the canvas syncs itself"; the next merge then reset the box. A hook counts as live only
+   while its own LiveDoc is the current one (`hookedDoc`), otherwise file saves merge.
 
 E2E scripts (throwaway): `~/.hermes/cache/scratch/notes-e2e/t1–t6.mjs`, `reset.sh`.
