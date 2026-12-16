@@ -51,7 +51,13 @@ export class CanvasConnect {
     canvas.wrapperEl?.addEventListener('pointerdown', () => { canvas.__mkSrc = undefined; }, true);
     canvas.getIntersectingNodes = function (this: any, box: BBox): any[] {
       const found = orig.call(this, box);
-      if (!this.canvasEl?.classList?.contains('is-connecting')) {
+      // Only the arrow-end probe (pointer ± objectSnapDistance, a square of exactly 2× that).
+      // The same method also picks which boxes to draw (virtualize: the whole viewport), and
+      // answering that with one box hid every other box while dragging an arrow.
+      const probe = 2 * (Number(this.config?.objectSnapDistance) || 15);
+      const isProbe =
+        Math.abs(box.maxX - box.minX - probe) < 0.5 && Math.abs(box.maxY - box.minY - probe) < 0.5;
+      if (!isProbe || !this.canvasEl?.classList?.contains('is-connecting')) {
         this.__mkSrc = undefined;
         return found;
       }
