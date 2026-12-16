@@ -40,6 +40,8 @@ import { PluginUpdater } from './team/PluginUpdater';
 import { Companions } from './team/Companions';
 import { CanvasCards } from './team/canvasCards';
 import { registerCanvasDuplicate } from './canvasDuplicate';
+import { CanvasAlign } from './canvasAlign';
+import { CanvasConnect } from './canvasConnect';
 import { CanvasIcons } from './canvasIcons';
 import { registerCanvasColors } from './canvasColors';
 import { bindCardRefClicks } from './cardRefOpen';
@@ -224,6 +226,8 @@ export default class KanbanPlugin extends Plugin {
     new CanvasIcons(this).start();
     registerCanvasColors(this);
 
+    new CanvasAlign(this).start();
+    new CanvasConnect(this).start();
     this.registerEvent(
       this.app.workspace.on('window-open', (_: unknown, win: Window) => {
         this.mount(win);

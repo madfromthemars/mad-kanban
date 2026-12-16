@@ -11,6 +11,10 @@ import type KanbanPlugin from 'src/main';
 const ICON_ONLY = /^\s*icon:([a-z0-9-]+)\s*$/i;
 const BOX = { width: 64, height: 64 };
 const SCAN_MS = 1000;
+/** Icons sit above every other box and arrow (user's spec). Added to the canvas's own z-index. */
+const ICON_Z = 1_000_000;
+/** Obsidian won't resize a box below 50 px (`config.minContainerDimension`); icons may go to half. */
+const ICON_MIN_FACTOR = 0.5;
 
 /** Shown first when the picker opens, before typing. */
 const COMMON = [
@@ -84,6 +88,7 @@ export class CanvasIcons {
       const canvas = view?.canvas;
       if (!canvas?.nodes) continue;
       this.addToolbarButton(view);
+      this.allowSmallIcons(canvas);
       for (const node of canvas.nodes.values()) {
         const name = this.iconOf(node);
         if (!name) {
@@ -97,8 +102,53 @@ export class CanvasIcons {
     }
   }
 
+  /**
+   * Obsidian reads `canvas.config.minContainerDimension` on every resize move (both the
+   * single-box and the selection resizer, which select the box first). Make it smaller only
+   * while every selected box is an icon, so normal boxes keep Obsidian's limit.
+   */
+  private allowSmallIcons(canvas: any) {
+    const config = canvas.config;
+    if (!config || canvas.__mkSmallIcons) return;
+    const base = Number(config.minContainerDimension) || 50;
+    canvas.__mkSmallIcons = true;
+    Object.defineProperty(config, 'minContainerDimension', {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        const sel: Set<any> | undefined = canvas.selection;
+        if (!sel?.size) return base;
+        for (const n of sel) if (!this.iconOf(n)) return base;
+        return base * ICON_MIN_FACTOR;
+      },
+      set: () => {},
+    });
+  }
+
+  /** Keep icon boxes above everything else, in their own order among themselves. */
+  private lift(node: any) {
+    if (node.__mkLift || typeof node.renderZIndex !== 'function') return;
+    const orig = node.renderZIndex;
+    node.__mkLift = orig;
+    node.renderZIndex = function (this: any) {
+      orig.call(this);
+      if (this.nodeEl) this.nodeEl.style.zIndex = String((Number(this.renderedZIndex) || 0) + ICON_Z);
+    };
+    node.renderZIndex();
+  }
+
+  private unlift(node: any) {
+    const orig = node.__mkLift;
+    if (!orig) return;
+    delete node.__mkLift;
+    delete node.renderZIndex; // falls back to the prototype method
+    if (node.nodeEl) node.nodeEl.style.zIndex = String(node.renderedZIndex ?? '');
+    if (node.renderZIndex !== orig) node.renderZIndex = orig;
+  }
+
   private clear(node: any) {
     this.sigs.delete(node);
+    this.unlift(node);
     node.nodeEl?.classList.remove('mk-canvas-icon-node');
     node.contentEl?.querySelectorAll(':scope > .mk-canvas-icon').forEach((el: HTMLElement) => el.remove());
   }
@@ -108,6 +158,7 @@ export class CanvasIcons {
     if (!host) return;
     host.querySelectorAll(':scope > .mk-canvas-icon').forEach((el) => el.remove());
     node.nodeEl?.classList.add('mk-canvas-icon-node');
+    this.lift(node);
     const el = host.createDiv({ cls: 'mk-canvas-icon' });
     setIcon(el, `lucide-${name}`);
     if (!el.querySelector('svg')) {
